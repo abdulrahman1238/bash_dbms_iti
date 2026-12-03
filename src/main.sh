@@ -11,9 +11,9 @@ DBMS_PROJECT_ROOT="$(cd -- "${DBMS_MAIN_DIR}/.." 2>/dev/null && pwd -P)" || {
 }
 
 for DBMS_MODULE in \
-    "${DBMS_PROJECT_ROOT}/src/lib/ui.sh" \
-    "${DBMS_PROJECT_ROOT}/src/lib/storage.sh" \
-    "${DBMS_PROJECT_ROOT}/src/lib/database.sh"; do
+    "${DBMS_PROJECT_ROOT}/src/modules/ui.sh" \
+    "${DBMS_PROJECT_ROOT}/src/modules/storage.sh" \
+    "${DBMS_PROJECT_ROOT}/src/modules/database.sh"; do
     if [[ ! -r "$DBMS_MODULE" ]]; then
         printf 'Error: required module not found: %s\n' "$DBMS_MODULE" >&2
         exit 1

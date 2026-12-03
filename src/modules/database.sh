@@ -42,7 +42,7 @@ database_connect() {
         return "$DBMS_RC_CORRUPT_DATABASE"
     fi
 
-    DBMS_CURRENT_DATABASE="$database_name"
+    DBMS_CURRENT_DATABASE="$database_name" 
     return "$DBMS_RC_OK"
 }
 
