@@ -1,341 +1,86 @@
 #!/usr/bin/env bash
+# Domain/input validation for Bash DBMS.
+# This module does not read user input or access the filesystem.
 
-# ============================================================
-# validation.sh
-# Validation helpers for the Bash DBMS.
-#
-# Rules for every function in this file:
-#   - It never reads input and never prints messages.
-#   - It reports the result with its return status
-#     (0 = valid, 1 = invalid).
-# ============================================================
+# The first version intentionally caps table width to keep interactive schema
+# creation manageable and terminal output readable. Increase this in one place
+# if the project requirements change.
+DBMS_MAX_COLUMNS=32
 
-
-# ============================================================
-# Constants
-# ============================================================
-
-# Field separator used in data files and metadata files.
-# Keep an existing value or use "|" as the default.
-DELIMITER="${DELIMITER:-|}"
-
-# Maximum length of a database / table / column name.
-MAX_IDENTIFIER_LENGTH=64
-
-
-# ============================================================
-# Identifier Validation
-# ============================================================
-
-# Validate whether an identifier follows the naming rules.
-# Rules: starts with a letter, then letters, digits, or "_".
-#        Maximum length is MAX_IDENTIFIER_LENGTH.
-# Input: identifier.
-# Output: No output.
-# Return: 0 if valid, 1 otherwise.
-validate_identifier() {
-    local identifier="$1"
-
-    [[ "${#identifier}" -le "$MAX_IDENTIFIER_LENGTH" ]] || return 1
-
-    [[ "$identifier" =~ ^[A-Za-z][A-Za-z0-9_]*$ ]]
+# Return 0 when a name is a valid database/table/column identifier.
+# Rule: 1-64 ASCII characters; starts with a letter; then letters, digits,
+# or underscores. storage.sh repeats this check as a filesystem safety guard.
+validation_is_identifier() {
+    local value="${1-}"
+    [[ "$value" =~ ^[A-Za-z][A-Za-z0-9_]{0,63}$ ]]
 }
 
-
-# ============================================================
-# Datatype Validation
-# ============================================================
-
-# Validate whether the given datatype is supported.
-# Supported datatypes: INT, STRING (case-insensitive).
-# Input: datatype.
-# Output: No output.
-# Return: 0 if valid, 1 otherwise.
-validate_data_type() {
-    local data_type="${1^^}"
-
-    [[ "$data_type" == "INT" || "$data_type" == "STRING" ]]
+# Return 0 when value is a decimal whole number in the supported integer
+# representation. A leading minus sign is allowed; plus signs and decimals
+# are not. No arithmetic conversion is performed, so huge values are safe to
+# validate here and do not overflow Bash arithmetic.
+validation_is_integer() {
+    local value="${1-}"
+    [[ "$value" =~ ^-?[0-9]+$ ]]
 }
 
-
-# ============================================================
-# Integer Normalization
-# ============================================================
-
-# Normalize an integer string by removing its sign and
-# leading zeros.
-# Examples: "+007" -> "7", "-0" -> "0", "-012" -> "-12".
-# Input: integer string.
-# Output: Normalized integer through stdout.
-# Return: 0 if successful, 1 if invalid.
-normalize_integer() {
-    local value="$1"
-    local sign=""
-    local digits=""
-
-    [[ "$value" =~ ^[+-]?[0-9]+$ ]] || return 1
-
-    case "$value" in
-        -*)
-            sign="-"
-            digits="${value#-}"
-            ;;
-        +*)
-            digits="${value#+}"
-            ;;
-        *)
-            digits="$value"
-            ;;
+# Return 0 only for one of the two data types supported by version one.
+validation_is_data_type() {
+    case "${1-}" in
+        int|string) return 0 ;;
+        *) return 1 ;;
     esac
-
-    # Remove leading zeros while keeping at least one digit.
-    while [[ "${#digits}" -gt 1 && "$digits" == 0* ]]; do
-        digits="${digits#0}"
-    done
-
-    # Normalize positive and negative zero.
-    [[ "$digits" == "0" ]] && sign=""
-
-    printf '%s%s\n' "$sign" "$digits"
 }
 
+# Return 0 when the supplied string can be safely stored in the current
+# delimiter-based row format. Empty fields, '|', CR, and LF are unsupported.
+# Spaces and backslashes are allowed and preserved by read -r.
+validation_is_string_value() {
+    local value="${1-}"
 
-# ============================================================
-# Integer Validation
-# ============================================================
-
-# Validate whether a value is a signed 64-bit integer.
-# Range: -9223372036854775808 to 9223372036854775807.
-# Input: integer string.
-# Output: No output.
-# Return: 0 if valid, 1 otherwise.
-is_int() {
-    local value="$1"
-    local normalized=""
-    local digits=""
-    local max_digits=""
-    local LC_ALL=C
-
-    normalized=$(normalize_integer "$value") || return 1
-
-    if [[ "$normalized" == -* ]]; then
-        digits="${normalized#-}"
-        max_digits="9223372036854775808"
-    else
-        digits="$normalized"
-        max_digits="9223372036854775807"
-    fi
-
-    # Compare digit lengths first.
-    [[ "${#digits}" -lt "${#max_digits}" ]] && return 0
-    [[ "${#digits}" -gt "${#max_digits}" ]] && return 1
-
-    # Compare values lexicographically.
-    [[ ! "$digits" > "$max_digits" ]]
+    [[ -n "$value" && "$value" != *'|'* && \
+       "$value" != *$'\r'* && "$value" != *$'\n'* ]]
 }
 
+# Validate a user-entered positive column count. The application supports
+# 1..DBMS_MAX_COLUMNS. The length guard prevents unsafe arithmetic on huge
+# strings; 10# ensures values such as 08 are interpreted as decimal.
+validation_is_column_count() {
+    local value="${1-}"
+    local count=0
 
-# ============================================================
-# Positive Integer Validation
-# ============================================================
-
-# Validate whether a value is a positive signed 64-bit integer.
-# Input: integer string.
-# Output: No output.
-# Return: 0 if valid, 1 otherwise.
-validate_positive_integer() {
-    local value="$1"
-    local normalized=""
-
-    is_int "$value" || return 1
-
-    normalized=$(normalize_integer "$value") || return 1
-
-    [[ "$normalized" != -* && "$normalized" != "0" ]]
+    [[ "$value" =~ ^[0-9]{1,2}$ ]] || return 1
+    count=$((10#$value))
+    (( count >= 1 && count <= DBMS_MAX_COLUMNS ))
 }
 
+# Return 0 when selection is a decimal integer in the inclusive range 1..max.
+validation_is_menu_selection() {
+    local value="${1-}"
+    local maximum="${2-}"
+    local selected=0
+    local max_value=0
 
-# ============================================================
-# String Validation
-# ============================================================
-
-# Validate whether a value is a safe, non-empty string.
-# Rejected: empty strings, whitespace-only strings,
-# delimiter characters, and newline characters.
-# Input: string.
-# Output: No output.
-# Return: 0 if valid, 1 otherwise.
-is_str() {
-    local value="$1"
-
-    # Reject empty strings.
-    [[ -n "$value" ]] || return 1
-
-    # Reject whitespace-only strings.
-    [[ ! "$value" =~ ^[[:space:]]*$ ]] || return 1
-
-    # Reject the storage delimiter.
-    [[ "$value" != *"$DELIMITER"* ]] || return 1
-
-    # Reject newline and carriage return characters.
-    [[ "$value" != *$'\n'* && "$value" != *$'\r'* ]]
+    [[ "$value" =~ ^[0-9]{1,2}$ && "$maximum" =~ ^[0-9]{1,2}$ ]] || return 1
+    selected=$((10#$value))
+    max_value=$((10#$maximum))
+    (( selected >= 1 && selected <= max_value ))
 }
 
-
-# ============================================================
-# General Value Validation
-# ============================================================
-
-# Validate a value according to its specified datatype.
-# Input: value, datatype.
-# Output: No output.
-# Return: 0 if valid, 1 otherwise.
-validate_value() {
-    local value="$1"
-    local data_type="${2^^}"
+# Validate one value using its declared column type.
+validation_is_value_for_type() {
+    local data_type="${1-}"
+    local value="${2-}"
 
     case "$data_type" in
-        INT)
-            is_int "$value"
+        int)
+            validation_is_integer "$value"
             ;;
-        STRING)
-            is_str "$value"
+        string)
+            validation_is_string_value "$value"
             ;;
         *)
             return 1
             ;;
     esac
-}
-
-
-# ============================================================
-# Record Validation
-# ============================================================
-
-# Validate a complete record against a table's metadata file.
-# Metadata format: column_name|datatype|constraint
-# Constraint must be PK or NONE.
-# Checks field count and datatype compatibility.
-# Input: record, metadata file path.
-# Output: No output.
-# Return: 0 if valid, 1 otherwise.
-validate_record() {
-    local record="$1"
-    local metadata_file="$2"
-
-    local column_name=""
-    local data_type=""
-    local constraint=""
-    local delimiters=""
-    local actual_fields=0
-    local expected_fields=0
-    local i=0
-
-    local -a fields=()
-    local -a data_types=()
-
-    # Check whether metadata file exists.
-    [[ -f "$metadata_file" ]] || return 1
-
-    # Reject records containing newline characters.
-    [[ "$record" != *$'\n'* && "$record" != *$'\r'* ]] || return 1
-
-    # Count fields using the number of delimiters.
-    delimiters="${record//[^"$DELIMITER"]/}"
-    actual_fields=$(( ${#delimiters} + 1 ))
-
-    # Split the record into fields.
-    IFS="$DELIMITER" read -r -a fields <<< "$record"
-
-    # Read and validate metadata.
-    while IFS="$DELIMITER" read -r column_name data_type constraint ||
-          [[ -n "$column_name$data_type$constraint" ]]; do
-
-        # Reject incomplete metadata entries.
-        [[ -n "$column_name" && -n "$data_type" && -n "$constraint" ]] || return 1
-
-        # Validate column name and datatype.
-        validate_identifier "$column_name" || return 1
-        validate_data_type "$data_type" || return 1
-
-        # Validate supported constraints.
-        constraint="${constraint^^}"
-        [[ "$constraint" == "PK" || "$constraint" == "NONE" ]] || return 1
-
-        data_types+=("$data_type")
-        expected_fields=$(( expected_fields + 1 ))
-
-    done < "$metadata_file"
-
-    # Reject empty metadata or mismatched field counts.
-    [[ "$expected_fields" -gt 0 ]] || return 1
-    [[ "$actual_fields" -eq "$expected_fields" ]] || return 1
-
-    # Validate every field according to its datatype.
-    for (( i = 0; i < expected_fields; i++ )); do
-        validate_value "${fields[i]-}" "${data_types[i]}" || return 1
-    done
-
-    return 0
-}
-
-
-# ============================================================
-# Primary Key Definition Validation
-# ============================================================
-
-# Validate the number of primary key columns in a table.
-# Allowed: zero or one primary key.
-# Input: number of primary key columns.
-# Output: No output.
-# Return: 0 if valid, 1 otherwise.
-validate_pk_definition() {
-    local pk_count="$1"
-
-    is_int "$pk_count" || return 1
-
-    pk_count=$(normalize_integer "$pk_count") || return 1
-
-    [[ "$pk_count" == "0" || "$pk_count" == "1" ]]
-}
-
-
-# ============================================================
-# Primary Key Uniqueness Validation
-# ============================================================
-
-# Check whether a primary key value is unique in a data file.
-# INT values must be normalized before calling this function.
-# The data file must already exist (create it with touch when
-# the table is created).
-# Input: data file path, column number (starting from 1), value.
-# Output: No output.
-# Return: 0 if unique, 1 if duplicate or invalid input.
-is_unique_pk() {
-    local data_file="$1"
-    local column="$2"
-    local value="$3"
-
-    local LC_ALL=C
-
-    # Validate input arguments.
-    [[ -f "$data_file" ]] || return 1
-    validate_positive_integer "$column" || return 1
-    is_str "$value" || return 1
-
-    # An empty data file has no duplicates.
-    [[ -s "$data_file" ]] || return 0
-
-    # Search for an exact textual match in the specified column.
-    ! PK_VALUE="$value" awk \
-        -F'[|]' \
-        -v col="$column" '
-        ("x" $col) == ("x" ENVIRON["PK_VALUE"]) {
-            found = 1
-            exit
-        }
-        END {
-            exit !found
-        }
-    ' "$data_file"
 }
