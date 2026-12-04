@@ -15,6 +15,7 @@ for DBMS_MODULE in \
     "${DBMS_PROJECT_ROOT}/src/modules/validation.sh" \
     "${DBMS_PROJECT_ROOT}/src/modules/database.sh" \
     "${DBMS_PROJECT_ROOT}/src/modules/table.sh" \
+    "${DBMS_PROJECT_ROOT}/src/modules/record.sh" \
     "${DBMS_PROJECT_ROOT}/src/modules/ui.sh"; do
     if [[ ! -r "$DBMS_MODULE" ]]; then
         printf 'Error: required module not found: %s\n' "$DBMS_MODULE" >&2
@@ -133,7 +134,6 @@ main_report_table_error() {
             ;;
     esac
 }
-
 
 main_handle_create_table() {
     local table_name=""
@@ -309,6 +309,212 @@ main_handle_drop_table() {
     fi
 }
 
+main_report_record_error() {
+    local action="${1:-operation}"
+    local return_code="${2:-1}"
+
+    case "$return_code" in
+        "$DBMS_RC_INVALID_NAME")
+            ui_show_error 'Invalid database or table name.'
+            ;;
+        "$DBMS_RC_NOT_FOUND")
+            ui_show_error 'Database or table was not found.'
+            ;;
+        "$DBMS_RC_CORRUPT_DATABASE")
+            ui_show_error "Database '${DBMS_CURRENT_DATABASE}' is missing its tables directory."
+            ;;
+        "$DBMS_RC_CORRUPT_TABLE")
+            ui_show_error 'Table files (schema.txt or rows.txt) are missing or corrupted.'
+            ;;
+        "$DBMS_RC_INVALID_VALUE")
+            ui_show_error 'Invalid column name or invalid value for the column data type (no empty strings or |).'
+            ;;
+        "$DBMS_RC_DUPLICATE_PK")
+            ui_show_error 'Primary key value already exists in this table.'
+            ;;
+        "$DBMS_RC_RECORD_NOT_FOUND")
+            ui_show_error 'No matching record found.'
+            ;;
+        "$DBMS_RC_IO_ERROR")
+            ui_show_error "Record ${action} failed due to a filesystem error."
+            ;;
+        *)
+            ui_show_error "Could not ${action} record. Unexpected code: ${return_code}."
+            ;;
+    esac
+}
+
+main_handle_insert_record() {
+    local table_name=""
+    local -a col_names=()
+    local -a col_types=()
+    local pk_index=-1
+    local -a values=()
+    local val=""
+    local i=0
+    local rc=0
+
+    if ! database_is_connected; then
+        ui_show_error 'Connect to a database first.'
+        return 0
+    fi
+
+    if ! ui_read_line 'Enter table name: ' table_name; then
+        return 0
+    fi
+
+    if ! record_load_schema "$DBMS_CURRENT_DATABASE" "$table_name" col_names col_types pk_index; then
+        rc=$?
+        main_report_record_error 'insert' "$rc"
+        return 0
+    fi
+
+    for ((i = 0; i < ${#col_names[@]}; i++)); do
+        while true; do
+            if ! ui_read_line "Enter ${col_names[$i]} (${col_types[$i]}): " val; then
+                ui_show_info 'Insert cancelled.'
+                return 0
+            fi
+            if validation_is_value_for_type "${col_types[$i]}" "$val"; then
+                values+=("$val")
+                break
+            fi
+            ui_show_error "Invalid ${col_types[$i]} value for '${col_names[$i]}'."
+        done
+    done
+
+    if record_insert "$DBMS_CURRENT_DATABASE" "$table_name" "${values[@]}"; then
+        ui_show_success 'Record inserted successfully.'
+    else
+        rc=$?
+        main_report_record_error 'insert' "$rc"
+    fi
+}
+
+main_handle_select_records() {
+    local table_name=""
+    local filter_mode=""
+    local filter_col=""
+    local filter_val=""
+    local rc=0
+
+    if ! database_is_connected; then
+        ui_show_error 'Connect to a database first.'
+        return 0
+    fi
+
+    if ! ui_read_line 'Enter table name: ' table_name; then
+        return 0
+    fi
+
+    if ! ui_read_line 'Filter by column? [y/N]: ' filter_mode; then
+        return 0
+    fi
+
+    if [[ "${filter_mode,,}" == "y" || "${filter_mode,,}" == "yes" ]]; then
+        if ! ui_read_line 'Column name: ' filter_col; then
+            return 0
+        fi
+        if ! ui_read_line 'Value to match: ' filter_val; then
+            return 0
+        fi
+    fi
+
+    printf '\n'
+    if ! record_select "$DBMS_CURRENT_DATABASE" "$table_name" "$filter_col" "$filter_val"; then
+        rc=$?
+        main_report_record_error 'select' "$rc"
+    fi
+    printf '\n'
+}
+
+main_handle_delete_record() {
+    local table_name=""
+    local pk_value=""
+    local rc=0
+
+    if ! database_is_connected; then
+        ui_show_error 'Connect to a database first.'
+        return 0
+    fi
+
+    if ! ui_read_line 'Enter table name: ' table_name; then
+        return 0
+    fi
+
+    if ! ui_read_line 'Enter primary key value to delete: ' pk_value; then
+        return 0
+    fi
+
+    if ! ui_confirm "Delete record with primary key '${pk_value}'? [y/N]: "; then
+        ui_show_info 'Delete cancelled.'
+        return 0
+    fi
+
+    if record_delete_by_pk "$DBMS_CURRENT_DATABASE" "$table_name" "$pk_value"; then
+        ui_show_success 'Record deleted successfully.'
+    else
+        rc=$?
+        main_report_record_error 'delete' "$rc"
+    fi
+}
+
+main_handle_update_record() {
+    local table_name=""
+    local target_pk=""
+    local -a col_names=()
+    local -a col_types=()
+    local pk_index=-1
+    local -a new_values=()
+    local val=""
+    local i=0
+    local rc=0
+
+    if ! database_is_connected; then
+        ui_show_error 'Connect to a database first.'
+        return 0
+    fi
+
+    if ! ui_read_line 'Enter table name: ' table_name; then
+        return 0
+    fi
+
+    if ! record_load_schema "$DBMS_CURRENT_DATABASE" "$table_name" col_names col_types pk_index; then
+        rc=$?
+        main_report_record_error 'update' "$rc"
+        return 0
+    fi
+
+    if ! ui_read_line "Enter current primary key (${col_names[$pk_index]}) to update: " target_pk; then
+        return 0
+    fi
+
+    if ! record_pk_exists "$DBMS_CURRENT_DATABASE" "$table_name" "$target_pk"; then
+        ui_show_error 'No matching record found.'
+        return 0
+    fi
+
+    for ((i = 0; i < ${#col_names[@]}; i++)); do
+        while true; do
+            if ! ui_read_line "New value for ${col_names[$i]} (${col_types[$i]}): " val; then
+                ui_show_info 'Update cancelled.'
+                return 0
+            fi
+            if validation_is_value_for_type "${col_types[$i]}" "$val"; then
+                new_values+=("$val")
+                break
+            fi
+            ui_show_error "Invalid ${col_types[$i]} value for '${col_names[$i]}'."
+        done
+    done
+
+    if record_update_by_pk "$DBMS_CURRENT_DATABASE" "$table_name" "$target_pk" "${new_values[@]}"; then
+        ui_show_success 'Record updated successfully.'
+    else
+        rc=$?
+        main_report_record_error 'update' "$rc"
+    fi
+}
 
 main_database_menu_loop() {
     local choice=""
@@ -334,16 +540,16 @@ main_database_menu_loop() {
                 main_handle_drop_table
                 ;;
             4)
-                ui_show_info 'Insert not available yet.'
+                main_handle_insert_record
                 ;;
             5)
-                ui_show_info 'Select not available yet.'
+                main_handle_select_records
                 ;;
             6)
-                ui_show_info 'Delete not available yet.'
+                main_handle_delete_record
                 ;;
             7)
-                ui_show_info 'Update not available yet.'
+                main_handle_update_record
                 ;;
             8)
                 database_disconnect
@@ -355,7 +561,6 @@ main_database_menu_loop() {
         esac
     done
 }
-
 
 main_handle_connect_database() {
     local database_name=""
