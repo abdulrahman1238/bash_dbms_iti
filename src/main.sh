@@ -96,6 +96,218 @@ main_handle_list_databases() {
     ui_show_database_list "${database_names[@]}"
 }
 
+main_report_table_error() {
+    local action="${1:-operation}"
+    local table_name="${2:-}"
+    local return_code="${3:-1}"
+
+    case "$return_code" in
+        "$DBMS_RC_INVALID_NAME")
+            ui_show_error 'Invalid table or database name. Use 1-64 characters: a letter followed by letters, digits, or underscores.'
+            ;;
+        "$DBMS_RC_ALREADY_EXISTS")
+            ui_show_error "Table '${table_name}' already exists."
+            ;;
+        "$DBMS_RC_NOT_FOUND")
+            ui_show_error "Table or database '${table_name}' was not found."
+            ;;
+        "$DBMS_RC_IO_ERROR")
+            ui_show_error "The table ${action} failed because of a filesystem error. Check permissions and available disk space."
+            ;;
+        "$DBMS_RC_CORRUPT_DATABASE")
+            ui_show_error "The connected database '${DBMS_CURRENT_DATABASE}' has an incomplete tables directory."
+            ;;
+        "$DBMS_RC_INVALID_SCHEMA")
+            ui_show_error 'The table schema is invalid. Check column definitions, data types, duplicates, and primary-key selection.'
+            ;;
+        "$DBMS_RC_CORRUPT_TABLE")
+            ui_show_error "Table '${table_name}' is incomplete: schema.txt or rows.txt is missing or invalid."
+            ;;
+        "$DBMS_RC_NOT_CONFIGURED")
+            ui_show_error 'Storage is not initialized. Restart the application and check the project directory permissions.'
+            ;;
+        *)
+            ui_show_error "Could not ${action} table '${table_name}'. Unexpected error code: ${return_code}."
+            ;;
+    esac
+}
+
+
+main_handle_create_table() {
+    local table_name=""
+    local column_count_input=""
+    local column_count=0
+    local column_index=0
+    local column_name=""
+    local data_type_choice=""
+    local data_type=""
+    local primary_key_choice=""
+    local primary_key_column=""
+    local existing_name=""
+    local return_code=0
+    local -a column_names=()
+    local -a column_definitions=()
+
+    if ! database_is_connected; then
+        ui_show_error 'Connect to a database before creating a table.'
+        return 0
+    fi
+
+    if ! ui_read_line 'Enter table name: ' table_name; then
+        ui_show_info 'Table creation cancelled because input ended.'
+        return 0
+    fi
+    if ! validation_is_identifier "$table_name"; then
+        ui_show_error 'Invalid table name. Use 1-64 characters: a letter followed by letters, digits, or underscores.'
+        return 0
+    fi
+    if table_exists "$DBMS_CURRENT_DATABASE" "$table_name"; then
+        ui_show_error "Table '${table_name}' already exists."
+        return 0
+    fi
+
+    while true; do
+        if ! ui_read_line "Enter number of columns (1-${DBMS_MAX_COLUMNS}): " column_count_input; then
+            ui_show_info 'Table creation cancelled because input ended.'
+            return 0
+        fi
+        if validation_is_column_count "$column_count_input"; then
+            column_count=$((10#$column_count_input))
+            break
+        fi
+        ui_show_error "Enter a whole number between 1 and ${DBMS_MAX_COLUMNS}."
+    done
+
+    for ((column_index = 0; column_index < column_count; column_index++)); do
+        while true; do
+            if ! ui_read_line "Column $((column_index + 1)) name: " column_name; then
+                ui_show_info 'Table creation cancelled because input ended.'
+                return 0
+            fi
+            if ! validation_is_identifier "$column_name"; then
+                ui_show_error 'Invalid column name. Use a letter first, followed by letters, digits, or underscores (maximum 64 characters).'
+                continue
+            fi
+
+            local duplicate_column=0
+            for existing_name in "${column_names[@]}"; do
+                if [[ "$existing_name" == "$column_name" ]]; then
+                    duplicate_column=1
+                    break
+                fi
+            done
+            if (( duplicate_column == 1 )); then
+                ui_show_error "Column '${column_name}' is already defined. Choose a unique column name."
+                continue
+            fi
+            break
+        done
+
+        while true; do
+            ui_show_data_type_menu
+            if ! ui_read_line "Data type for '${column_name}': " data_type_choice; then
+                ui_show_info 'Table creation cancelled because input ended.'
+                return 0
+            fi
+            case "$data_type_choice" in
+                1|int)
+                    data_type='int'
+                    break
+                    ;;
+                2|string)
+                    data_type='string'
+                    break
+                    ;;
+                *)
+                    ui_show_error 'Invalid data type. Select 1 for int or 2 for string.'
+                    ;;
+            esac
+        done
+
+        column_names+=("$column_name")
+        column_definitions+=("$column_name" "$data_type")
+    done
+
+    while true; do
+        ui_show_primary_key_choices "${column_definitions[@]}"
+        if ! ui_read_line 'Primary-key column number: ' primary_key_choice; then
+            ui_show_info 'Table creation cancelled because input ended.'
+            return 0
+        fi
+        if validation_is_menu_selection "$primary_key_choice" "$column_count"; then
+            primary_key_column="${column_names[$((10#$primary_key_choice - 1))]}"
+            break
+        fi
+        ui_show_error "Select a column number between 1 and ${column_count}."
+    done
+
+    if table_create "$DBMS_CURRENT_DATABASE" "$table_name" \
+        "$primary_key_column" "${column_definitions[@]}"; then
+        ui_show_success "Table '${table_name}' created successfully."
+        printf 'Primary key: %s\n' "$primary_key_column"
+        return 0
+    else
+        return_code=$?
+        main_report_table_error 'creation' "$table_name" "$return_code"
+    fi
+}
+
+main_handle_list_tables() {
+    local table_names_output=""
+    local table_name=""
+    local return_code=0
+    local -a table_names=()
+
+    if ! database_is_connected; then
+        ui_show_error 'Connect to a database before listing tables.'
+        return 0
+    fi
+
+    if table_names_output="$(table_list "$DBMS_CURRENT_DATABASE")"; then
+        :
+    else
+        return_code=$?
+        main_report_table_error 'listing' "$DBMS_CURRENT_DATABASE" "$return_code"
+        return 0
+    fi
+
+    if [[ -n "$table_names_output" ]]; then
+        while IFS= read -r table_name; do
+            table_names+=("$table_name")
+        done <<< "$table_names_output"
+    fi
+
+    ui_show_table_list "${table_names[@]}"
+}
+
+main_handle_drop_table() {
+    local table_name=""
+    local return_code=0
+
+    if ! database_is_connected; then
+        ui_show_error 'Connect to a database before dropping a table.'
+        return 0
+    fi
+
+    if ! ui_read_line 'Enter table name to drop: ' table_name; then
+        ui_show_info 'No input received. Returning to the database menu.'
+        return 0
+    fi
+
+    if ! ui_confirm "Permanently delete table '${table_name}' and all its records? [y/N]: "; then
+        ui_show_info 'Drop table operation cancelled.'
+        return 0
+    fi
+
+    if table_drop "$DBMS_CURRENT_DATABASE" "$table_name"; then
+        ui_show_success "Table '${table_name}' dropped successfully."
+    else
+        return_code=$?
+        main_report_table_error 'deletion' "$table_name" "$return_code"
+    fi
+}
+
+
 main_database_menu_loop() {
     local choice=""
     local connected_database="${DBMS_CURRENT_DATABASE}"
@@ -111,13 +323,13 @@ main_database_menu_loop() {
 
         case "$choice" in
             1)
-                ui_show_info 'Create Table not available yet.'
+                main_handle_create_table
                 ;;
             2)
-                ui_show_info 'List Tables not available yet.'
+                main_handle_list_tables
                 ;;
             3)
-                ui_show_info 'Drop Table not available yet.'
+                main_handle_drop_table
                 ;;
             4)
                 ui_show_info 'Insert not available yet.'
@@ -141,6 +353,7 @@ main_database_menu_loop() {
         esac
     done
 }
+
 
 main_handle_connect_database() {
     local database_name=""

@@ -89,6 +89,19 @@ storage_table_path() {
     printf '%s/%s\n' "$tables_path" "$table_name"
 }
 
+storage_schema_path() {
+    local table_path=""
+    table_path="$(storage_table_path "${1-}" "${2-}")" || return $?
+    printf '%s/schema.txt\n' "$table_path"
+}
+
+storage_rows_path() {
+    local table_path=""
+    table_path="$(storage_table_path "${1-}" "${2-}")" || return $?
+    printf '%s/rows.txt\n' "$table_path"
+}
+
+
 storage_database_exists() {
     local database_name="${1-}"
     local database_path=""
@@ -116,6 +129,23 @@ storage_table_exists() {
 
     table_path="$(storage_table_path "$database_name" "$table_name")" || return 1
     [[ -d "$table_path" && ! -L "$table_path" ]]
+}
+
+storage_table_is_ready() {
+    local database_name="${1-}"
+    local table_name="${2-}"
+    local table_path=""
+    local schema_path=""
+    local rows_path=""
+
+    storage_database_is_ready "$database_name" || return 1
+    table_path="$(storage_table_path "$database_name" "$table_name")" || return 1
+    schema_path="${table_path}/schema.txt"
+    rows_path="${table_path}/rows.txt"
+
+    [[ -d "$table_path" && ! -L "$table_path" && \
+       -f "$schema_path" && ! -L "$schema_path" && \
+       -f "$rows_path" && ! -L "$rows_path" ]]
 }
 
 storage_create_database() {
@@ -192,3 +222,107 @@ storage_list_databases() {
         basename -- "$entry"
     done |  sort
 }
+
+storage_create_table() {
+    local database_name="${1-}"
+    local table_name="${2-}"
+    local schema_content="${3-}"
+    local table_path=""
+    local schema_path=""
+    local rows_path=""
+
+    if ! storage_is_configured; then
+        return "$DBMS_RC_NOT_CONFIGURED"
+    fi
+    if ! storage_is_safe_name "$database_name" || ! storage_is_safe_name "$table_name"; then
+        return "$DBMS_RC_INVALID_NAME"
+    fi
+    if ! storage_database_exists "$database_name"; then
+        return "$DBMS_RC_NOT_FOUND"
+    fi
+    if ! storage_database_is_ready "$database_name"; then
+        return "$DBMS_RC_CORRUPT_DATABASE"
+    fi
+
+    table_path="${DBMS_DATABASES_DIR}/${database_name}/tables/${table_name}"
+    schema_path="${table_path}/schema.txt"
+    rows_path="${table_path}/rows.txt"
+
+    if [[ -e "$table_path" || -L "$table_path" ]]; then
+        return "$DBMS_RC_ALREADY_EXISTS"
+    fi
+
+    if ! mkdir -- "$table_path"; then
+        if [[ -e "$table_path" || -L "$table_path" ]]; then
+            return "$DBMS_RC_ALREADY_EXISTS"
+        fi
+        return "$DBMS_RC_IO_ERROR"
+    fi
+
+    if ! printf '%s' "$schema_content" > "$schema_path"; then
+        rm -r -- "$table_path" 2>/dev/null || true
+        return "$DBMS_RC_IO_ERROR"
+    fi
+
+    if ! : > "$rows_path"; then
+        rm -r -- "$table_path" 2>/dev/null || true
+        return "$DBMS_RC_IO_ERROR"
+    fi
+
+    return "$DBMS_RC_OK"
+}
+
+storage_drop_table() {
+    local database_name="${1-}"
+    local table_name="${2-}"
+    local table_path=""
+
+    if ! storage_is_configured; then
+        return "$DBMS_RC_NOT_CONFIGURED"
+    fi
+    if ! storage_is_safe_name "$database_name" || ! storage_is_safe_name "$table_name"; then
+        return "$DBMS_RC_INVALID_NAME"
+    fi
+    if ! storage_database_exists "$database_name"; then
+        return "$DBMS_RC_NOT_FOUND"
+    fi
+    if ! storage_database_is_ready "$database_name"; then
+        return "$DBMS_RC_CORRUPT_DATABASE"
+    fi
+
+    table_path="${DBMS_DATABASES_DIR}/${database_name}/tables/${table_name}"
+    if [[ ! -d "$table_path" || -L "$table_path" ]]; then
+        return "$DBMS_RC_NOT_FOUND"
+    fi
+
+    if ! rm -r -- "$table_path"; then
+        return "$DBMS_RC_IO_ERROR"
+    fi
+    return "$DBMS_RC_OK"
+}
+
+storage_list_tables() {
+    local database_name="${1-}"
+    local tables_path=""
+    local entry=""
+
+    if ! storage_is_configured; then
+        return "$DBMS_RC_NOT_CONFIGURED"
+    fi
+    if ! storage_is_safe_name "$database_name"; then
+        return "$DBMS_RC_INVALID_NAME"
+    fi
+    if ! storage_database_exists "$database_name"; then
+        return "$DBMS_RC_NOT_FOUND"
+    fi
+    if ! storage_database_is_ready "$database_name"; then
+        return "$DBMS_RC_CORRUPT_DATABASE"
+    fi
+
+    tables_path="${DBMS_DATABASES_DIR}/${database_name}/tables"
+    for entry in "${tables_path}"/*; do
+        [[ -d "$entry" && ! -L "$entry" ]] || continue
+        basename -- "$entry"
+    done | LC_ALL=C sort
+}
+

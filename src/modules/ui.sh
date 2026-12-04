@@ -106,3 +106,44 @@ ui_show_error() {
 ui_show_info() {
     printf '%s\n' "$*"
 }
+
+ui_show_data_type_menu() {
+    printf '%s\n' 'Select data type:' \
+        '  1. int' \
+        '  2. string'
+}
+
+ui_show_primary_key_choices() {
+    local index=1
+    local column_name=""
+    local data_type=""
+
+    printf '%s\n' 'Choose the primary-key column:'
+    while (( $# >= 2 )); do
+        column_name="$1"
+        data_type="$2"
+        shift 2
+        printf '  %d. %s (%s)\n' "$index" "$column_name" "$data_type"
+        index=$((index + 1))
+    done
+}
+
+ui_show_table_list() {
+    local table_name=""
+    local index=1
+
+    printf '\n%s\n' 'AVAILABLE TABLES' '----------------'
+
+    if [[ "$#" -eq 0 ]]; then
+        printf '%s\n' 'No tables found.'
+        printf '\n'
+        return 0
+    fi
+
+    for table_name in "$@"; do
+        printf '  %d. %s\n' "$index" "$table_name"
+        index=$((index + 1))
+    done
+    printf '\n'
+}
+
